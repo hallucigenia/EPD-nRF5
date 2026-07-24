@@ -46,6 +46,7 @@ static void epd_gui_update(void* p_event_data, uint16_t event_size) {
         .week_start = p_epd->config.week_start,
         .temperature = epd->drv->read_temp(epd),
         .voltage = EPD_ReadVoltage(),
+        .codex = p_epd->codex,
     };
 
     uint16_t dev_name_len = sizeof(data.ssid);
@@ -103,6 +104,18 @@ static void epd_send_mtu(ble_epd_t* p_epd) {
     char buf[10] = {0};
     snprintf(buf, sizeof(buf), "mtu=%d", p_epd->max_data_len);
     ble_epd_string_send(p_epd, (uint8_t*)buf, strlen(buf));
+}
+
+static uint16_t epd_read_be16(const uint8_t* data) { return ((uint16_t)data[0] << 8) | data[1]; }
+
+static uint32_t epd_read_be32(const uint8_t* data) {
+    return ((uint32_t)data[0] << 24) | ((uint32_t)data[1] << 16) | ((uint32_t)data[2] << 8) | data[3];
+}
+
+static void epd_read_codex_limit(codex_limit_t* limit, const uint8_t* data) {
+    limit->used_percent = data[0] <= 100 ? data[0] : 0xFF;
+    limit->window_minutes = epd_read_be16(&data[1]);
+    limit->resets_at = epd_read_be32(&data[3]);
 }
 
 static void epd_service_on_write(ble_epd_t* p_epd, uint8_t* p_data, uint16_t length) {
@@ -171,7 +184,7 @@ static void epd_service_on_write(ble_epd_t* p_epd, uint8_t* p_data, uint16_t len
             NRF_LOG_DEBUG("time: %02x %02x %02x %02x\n", p_data[1], p_data[2], p_data[3], p_data[4]);
             if (length > 5) NRF_LOG_DEBUG("timezone: %d\n", (int8_t)p_data[5]);
 
-            uint32_t timestamp = (p_data[1] << 24) | (p_data[2] << 16) | (p_data[3] << 8) | p_data[4];
+            uint32_t timestamp = epd_read_be32(&p_data[1]);
             timestamp += (length > 5 ? (int8_t)p_data[5] : 8) * 60 * 60;  // timezone
             set_timestamp(timestamp);
             epd_update_display_mode(p_epd, length > 6 ? (display_mode_t)p_data[6] : MODE_CALENDAR);
@@ -185,6 +198,21 @@ static void epd_service_on_write(ble_epd_t* p_epd, uint8_t* p_data, uint16_t len
                 epd_config_write(&p_epd->config);
             }
             break;
+
+        case EPD_CMD_SET_CODEX: {
+            // One 20-byte ATT packet:
+            // cmd, version, local timestamp, then 2 x (used %, window minutes, local reset timestamp).
+            if (length < 20 || p_data[1] != 1) return;
+
+            uint32_t timestamp = epd_read_be32(&p_data[2]);
+            epd_read_codex_limit(&p_epd->codex.primary, &p_data[6]);
+            epd_read_codex_limit(&p_epd->codex.secondary, &p_data[13]);
+            p_epd->codex.synced_at = timestamp;
+
+            set_timestamp(timestamp);
+            epd_update_display_mode(p_epd, MODE_CODEX);
+            ble_epd_on_timer(p_epd, timestamp, true);
+        } break;
 
         case EPD_CMD_WRITE_IMAGE:  // MSB=0000: ram begin, LSB=1111: black
             if (length < 3) return;
@@ -334,6 +362,8 @@ uint32_t ble_epd_init(ble_epd_t* p_epd) {
     p_epd->max_data_len = BLE_EPD_MAX_DATA_LEN;
     p_epd->conn_handle = BLE_CONN_HANDLE_INVALID;
     p_epd->is_notification_enabled = false;
+    p_epd->codex.primary.used_percent = 0xFF;
+    p_epd->codex.secondary.used_percent = 0xFF;
 
     epd_config_init(&p_epd->config);
     epd_config_read(&p_epd->config);
@@ -352,7 +382,7 @@ uint32_t ble_epd_init(ble_epd_t* p_epd) {
         uint8_t cfg[] = EPD_CFG_DEFAULT;
         memcpy(&p_epd->config, cfg, sizeof(cfg));
 #endif
-        if (p_epd->config.display_mode == 0xFF) p_epd->config.display_mode = MODE_CALENDAR;
+        if (p_epd->config.display_mode == 0xFF) p_epd->config.display_mode = MODE_CODEX;
         if (p_epd->config.week_start == 0xFF) p_epd->config.week_start = 0;
         epd_config_write(&p_epd->config);
     }
@@ -385,9 +415,12 @@ uint32_t ble_epd_string_send(ble_epd_t* p_epd, uint8_t* p_string, uint16_t lengt
 }
 
 void ble_epd_on_timer(ble_epd_t* p_epd, uint32_t timestamp, bool force_update) {
-    // Update calendar on 00:00:00, clock on every minute
+    // The connected bridge drives Codex refreshes. If it drops, keep the displayed clock moving locally.
+    bool codex_fallback_update = p_epd->config.display_mode == MODE_CODEX &&
+                                 p_epd->conn_handle == BLE_CONN_HANDLE_INVALID && timestamp % 60 == 0;
+
     if (force_update || (p_epd->config.display_mode == MODE_CALENDAR && timestamp % 86400 == 0) ||
-        (p_epd->config.display_mode == MODE_CLOCK && timestamp % 60 == 0)) {
+        (p_epd->config.display_mode == MODE_CLOCK && timestamp % 60 == 0) || codex_fallback_update) {
         epd_gui_update_event_t event = {p_epd, timestamp};
         app_sched_event_put(&event, sizeof(epd_gui_update_event_t), epd_gui_update);
     }

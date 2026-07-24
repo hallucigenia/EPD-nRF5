@@ -1,4 +1,51 @@
-# EPD-nRF5
+# Codex Quota E-paper Dashboard
+
+This fork turns EPD-nRF5 into an always-on Codex quota dashboard. It displays
+the remaining percentage for every Codex rate-limit window reported by the
+local CLI, their reset times, and the current `HH:MM`. Both usage and time are
+updated at every minute boundary.
+
+```text
+Codex CLI app-server ── local rate-limit snapshot ──► Python bridge
+                                                        │
+                                                        │ Bluetooth LE
+                                                        ▼
+                                                nRF5 + e-paper display
+```
+
+The nRF51/nRF52 boards used by this project only provide Bluetooth LE, so a
+computer or Raspberry Pi must run the bridge while the dashboard is active.
+The bridge talks to the signed-in local Codex CLI through
+`account/rateLimits/read`; it does not read or copy `~/.codex/auth.json`.
+
+## Quick start
+
+1. Build and flash the firmware from the `codex-quota-dashboard` branch.
+2. Install the bridge:
+
+   ```bash
+   cd bridge
+   python3 -m venv .venv
+   source .venv/bin/activate
+   python -m pip install .
+   ```
+
+3. Make sure `codex` is installed and signed in, enable Bluetooth, then run:
+
+   ```bash
+   codex-epd-sync
+   ```
+
+The first update switches the display into Codex mode. The firmware keeps the
+clock moving if Bluetooth is temporarily disconnected and marks quota data
+stale after three minutes. See [bridge/README.md](bridge/README.md) for device
+selection and troubleshooting.
+
+> **E-paper note:** Minute-by-minute full refreshes use more power and can age
+> a panel faster than the original daily calendar mode. This behavior is
+> intentional for the requested live dashboard.
+
+## Upstream features
 
 E-paper display calendar firmware with support for Chinese lunar calendar, solar terms, and holiday schedules. It can also transmit images via Bluetooth to the e-paper display for use as a digital photo frame. The calendar interface is adapted for common 4.2-inch and 7.5-inch e-paper resolutions, and the same firmware can drive different screen sizes (screen size and driver can be switched online through the web interface).
 

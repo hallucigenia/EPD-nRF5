@@ -346,6 +346,132 @@ static void DrawTime(Adafruit_GFX* gfx, tm_t* tm, int16_t x, int16_t y, uint16_t
     Draw7Number(gfx, tm->tm_min, x, y, cS, GFX_BLACK, GFX_WHITE, nD);
 }
 
+static bool CodexLimitAvailable(const codex_limit_t* limit) { return limit->used_percent <= 100; }
+
+static void FormatCodexWindow(char* buf, size_t size, uint16_t minutes) {
+    if (minutes >= 1440 && minutes % 1440 == 0)
+        snprintf(buf, size, "%d DAY WINDOW", minutes / 1440);
+    else if (minutes >= 60 && minutes % 60 == 0)
+        snprintf(buf, size, "%d HOUR WINDOW", minutes / 60);
+    else if (minutes > 0)
+        snprintf(buf, size, "%d MIN WINDOW", minutes);
+    else
+        snprintf(buf, size, "CODEX LIMIT");
+}
+
+static void DrawCodexLimit(Adafruit_GFX* gfx, const codex_limit_t* limit, int16_t x, int16_t y, int16_t w,
+                           int16_t h, uint8_t digit_scale) {
+    GFX_drawRoundRect(gfx, x, y, w, h, 8, GFX_BLACK);
+
+    char buf[24] = {0};
+    FormatCodexWindow(buf, sizeof(buf), limit->window_minutes);
+    GFX_setFont(gfx, u8g2_font_wqy9_t_lunar);
+    GFX_setTextColor(gfx, GFX_BLACK, GFX_WHITE);
+    GFX_setCursor(gfx, x + (w - GFX_getUTF8Width(gfx, buf)) / 2, y + 22);
+    GFX_printf(gfx, "%s", buf);
+
+    if (!CodexLimitAvailable(limit)) {
+        const char* unavailable = "NOT REPORTED";
+        GFX_setCursor(gfx, x + (w - GFX_getUTF8Width(gfx, unavailable)) / 2, y + h / 2);
+        GFX_printf(gfx, "%s", unavailable);
+        return;
+    }
+
+    uint8_t remaining = 100 - limit->used_percent;
+    uint16_t accent = remaining <= 20 ? GFX_RED : GFX_BLACK;
+    int16_t digits_w = 3 * (11 * digit_scale + 2) - 2 * digit_scale;
+    GFX_setFont(gfx, u8g2_font_wqy9_t_lunar);
+    int16_t suffix_w = GFX_getUTF8Width(gfx, "% LEFT");
+    int16_t number_x = x + (w - digits_w - suffix_w - 6) / 2;
+    int16_t number_y = y + 34;
+    Draw7Number(gfx, remaining, number_x, number_y, digit_scale, accent, GFX_WHITE, -3);
+
+    GFX_setTextColor(gfx, accent, GFX_WHITE);
+    GFX_setCursor(gfx, number_x + digits_w + 6, number_y + 10 * digit_scale + GFX_getFontAscent(gfx) / 2);
+    GFX_printf(gfx, "%% LEFT");
+
+    GFX_setTextColor(gfx, GFX_BLACK, GFX_WHITE);
+    GFX_setFont(gfx, u8g2_font_wqy9_t_lunar);
+    if (limit->resets_at > 0) {
+        tm_t reset_tm = {0};
+        transformTime(limit->resets_at, &reset_tm);
+        snprintf(buf, sizeof(buf), "RESET %02d/%02d %02d:%02d", reset_tm.tm_mon + 1, reset_tm.tm_mday,
+                 reset_tm.tm_hour, reset_tm.tm_min);
+    } else {
+        snprintf(buf, sizeof(buf), "RESET TIME UNKNOWN");
+    }
+    GFX_setCursor(gfx, x + (w - GFX_getUTF8Width(gfx, buf)) / 2, y + h - 30);
+    GFX_printf(gfx, "%s", buf);
+
+    int16_t bar_x = x + 12;
+    int16_t bar_y = y + h - 18;
+    int16_t bar_w = w - 24;
+    GFX_drawRect(gfx, bar_x, bar_y, bar_w, 8, GFX_BLACK);
+    if (remaining > 0) GFX_fillRect(gfx, bar_x + 2, bar_y + 2, (bar_w - 4) * remaining / 100, 4, accent);
+}
+
+static void DrawCodex(Adafruit_GFX* gfx, tm_t* tm, gui_data_t* data) {
+    bool large = large_layout(data);
+    int16_t padding = large ? 30 : 14;
+    int16_t header_y = large ? 45 : 32;
+    int16_t card_y = large ? 82 : 55;
+    int16_t footer_h = large ? 50 : 36;
+    int16_t gap = large ? 24 : 12;
+    int16_t card_h = data->height - card_y - footer_h - padding;
+
+    GFX_setCursor(gfx, padding, header_y);
+    GFX_printf_styled(gfx, GFX_RED, GFX_WHITE, u8g2_font_wqy9_t_lunar, "> CODEX");
+    GFX_printf_styled(gfx, GFX_BLACK, GFX_WHITE, u8g2_font_wqy9_t_lunar, " LIMITS");
+
+    char buf[20] = {0};
+    GFX_setFont(gfx, u8g2_font_helvB18_tn);
+    if (data->codex.synced_at > 0)
+        snprintf(buf, sizeof(buf), "%02d:%02d", tm->tm_hour, tm->tm_min);
+    else
+        snprintf(buf, sizeof(buf), "--:--");
+    GFX_setTextColor(gfx, GFX_BLACK, GFX_WHITE);
+    GFX_setCursor(gfx, data->width - padding - GFX_getUTF8Width(gfx, buf), header_y);
+    GFX_printf(gfx, "%s", buf);
+    GFX_drawFastHLine(gfx, padding, card_y - 10, data->width - 2 * padding, GFX_BLACK);
+
+    bool primary_available = CodexLimitAvailable(&data->codex.primary);
+    bool secondary_available = CodexLimitAvailable(&data->codex.secondary);
+    if (primary_available && secondary_available) {
+        int16_t card_w = (data->width - 2 * padding - gap) / 2;
+        DrawCodexLimit(gfx, &data->codex.primary, padding, card_y, card_w, card_h, large ? 6 : 3);
+        DrawCodexLimit(gfx, &data->codex.secondary, padding + card_w + gap, card_y, card_w, card_h,
+                       large ? 6 : 3);
+    } else if (primary_available || secondary_available) {
+        const codex_limit_t* limit = primary_available ? &data->codex.primary : &data->codex.secondary;
+        DrawCodexLimit(gfx, limit, padding, card_y, data->width - 2 * padding, card_h, large ? 9 : 6);
+    } else {
+        const char* waiting = "WAITING FOR CODEX BRIDGE";
+        GFX_setFont(gfx, u8g2_font_wqy9_t_lunar);
+        GFX_setCursor(gfx, (data->width - GFX_getUTF8Width(gfx, waiting)) / 2, data->height / 2);
+        GFX_printf(gfx, "%s", waiting);
+    }
+
+    int16_t footer_y = data->height - padding;
+    GFX_setFont(gfx, u8g2_font_wqy9_t_lunar);
+    GFX_setTextColor(gfx, GFX_BLACK, GFX_WHITE);
+    if (data->codex.synced_at > 0) {
+        tm_t sync_tm = {0};
+        transformTime(data->codex.synced_at, &sync_tm);
+        snprintf(buf, sizeof(buf), "SYNC %02d:%02d", sync_tm.tm_hour, sync_tm.tm_min);
+        GFX_setCursor(gfx, padding, footer_y);
+        GFX_printf(gfx, "%s", buf);
+        if (data->timestamp > data->codex.synced_at && data->timestamp - data->codex.synced_at > 180) {
+            GFX_setTextColor(gfx, GFX_RED, GFX_WHITE);
+            GFX_printf(gfx, "  STALE");
+        }
+    } else {
+        GFX_setCursor(gfx, padding, footer_y);
+        GFX_printf(gfx, "RUN CODEX EPD BRIDGE");
+    }
+    GFX_setTextColor(gfx, GFX_BLACK, GFX_WHITE);
+    DrawBattery(gfx, data->width - padding - 2, footer_y - 10, 20, data->voltage);
+}
+
 static void DrawClock(Adafruit_GFX* gfx, tm_t* tm, struct Lunar_Date* Lunar, gui_data_t* data) {
     uint8_t padding = large_layout(data) ? 100 : 40;
     GFX_setCursor(gfx, padding, 36);
@@ -437,7 +563,8 @@ void DrawGUI(gui_data_t* data, buffer_callback callback, void* callback_data) {
     do {
         GFX_fillScreen(&gfx, GFX_WHITE);
 
-        LUNAR_SolarToLunar(&Lunar, tm.tm_year + YEAR0, tm.tm_mon + 1, tm.tm_mday);
+        if (data->mode == MODE_CALENDAR || data->mode == MODE_CLOCK)
+            LUNAR_SolarToLunar(&Lunar, tm.tm_year + YEAR0, tm.tm_mon + 1, tm.tm_mday);
 
         switch (data->mode) {
             case MODE_CALENDAR:
@@ -445,6 +572,9 @@ void DrawGUI(gui_data_t* data, buffer_callback callback, void* callback_data) {
                 break;
             case MODE_CLOCK:
                 DrawClock(&gfx, &tm, &Lunar, data);
+                break;
+            case MODE_CODEX:
+                DrawCodex(&gfx, &tm, data);
                 break;
             default:
                 break;

@@ -91,3 +91,8 @@ _build/
 RTE_Components.h
 EventRecorderStub.scvd
 JLinkLog.txt
+
+# Python bridge environments and caches
+.venv/
+__pycache__/
+*.py[cod]

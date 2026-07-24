@@ -407,6 +407,11 @@ static void on_adv_evt(ble_adv_evt_t ble_adv_evt) {
             break;
         case BLE_ADV_EVT_IDLE:
             NRF_LOG_INFO("advertising timeout\n");
+            if (m_epd.config.display_mode == MODE_CODEX) {
+                // Keep the unattended bridge able to reconnect after a radio or host restart.
+                advertising_start();
+                break;
+            }
             if (m_epd.config.wakeup_pin != 0xFF) {
                 if (m_epd.config.display_mode == MODE_PICTURE)
                     sleep_mode_enter();
@@ -730,7 +735,7 @@ int main(void) {
     NRF_LOG_DEBUG("done.\n");
 
     if (m_resetreas & NRF_POWER_RESETREAS_DOG_MASK) {
-        m_epd.config.display_mode = MODE_CALENDAR;
+        m_epd.config.display_mode = MODE_CODEX;
         ble_epd_on_timer(&m_epd, 0, true);
     } else {
         ble_epd_on_timer(&m_epd, m_timestamp, true);

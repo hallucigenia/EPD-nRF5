@@ -17,7 +17,7 @@
 HINSTANCE g_hInstance;
 HWND g_hwnd;
 HDC g_paintHDC = NULL;
-display_mode_t g_display_mode = MODE_CALENDAR;  // Default to calendar mode
+display_mode_t g_display_mode = MODE_CODEX;     // Default to Codex dashboard mode
 BOOL g_bwr_mode = TRUE;                         // Default to BWR mode
 uint8_t g_week_start = 0;                       // Default week start (0=Sunday, 1=Monday, etc.)
 time_t g_display_time;
@@ -135,7 +135,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             return 0;
 
         case WM_TIMER:
-            if (g_display_mode == MODE_CLOCK) {
+            if (g_display_mode == MODE_CLOCK || g_display_mode == MODE_CODEX) {
                 g_display_time = time(NULL) + 8 * 3600;
                 if (g_display_time % 60 == 0) {
                     InvalidateRect(hwnd, NULL, FALSE);
@@ -176,7 +176,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             DeleteObject(borderPen);
 
             // Display current mode at the top of the bitmap
-            const wchar_t* modeText = (g_display_mode == MODE_CLOCK) ? L"时钟模式" : L"日历模式";
+            const wchar_t* modeText = g_display_mode == MODE_CODEX
+                                          ? L"Codex 额度模式"
+                                          : (g_display_mode == MODE_CLOCK ? L"时钟模式" : L"日历模式");
             int modeTextY = drawY - 20;  // Above the bitmap
             SetTextColor(hdc, RGB(50, 50, 50));
             SetBkMode(hdc, TRANSPARENT);
@@ -227,6 +229,13 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                 .temperature = 25,
                 .voltage = 2920,
                 .ssid = "NRF_EPD_84AC",
+                .codex =
+                    {
+                        .primary =
+                            {.used_percent = 23, .window_minutes = 10080, .resets_at = g_display_time + 3 * 86400},
+                        .secondary = {.used_percent = 0xFF},
+                        .synced_at = g_display_time,
+                    },
             };
 
             // Call DrawGUI to render the interface
@@ -242,10 +251,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         case WM_KEYDOWN:
             // Toggle display mode with spacebar
             if (wParam == VK_SPACE) {
-                if (g_display_mode == MODE_CLOCK)
-                    g_display_mode = MODE_CALENDAR;
-                else
-                    g_display_mode = MODE_CLOCK;
+                g_display_mode = (display_mode_t)((g_display_mode + 1) % 4);
+                if (g_display_mode == MODE_PICTURE) g_display_mode = MODE_CALENDAR;
 
                 InvalidateRect(hwnd, NULL, TRUE);
             }
